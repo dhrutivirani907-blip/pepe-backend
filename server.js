@@ -182,6 +182,15 @@ async function initDb() {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS app_dino_redeem_user_idx ON app_dino_redeems(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS app_admin_point_grants (
+      id BIGSERIAL PRIMARY KEY,
+      user_id VARCHAR(180) NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
+      email VARCHAR(254) NOT NULL,
+      points BIGINT NOT NULL CHECK (points > 0),
+      source VARCHAR(30) NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS app_admin_point_grants_user_idx ON app_admin_point_grants(user_id, created_at DESC);
   `);
   await pool.query(`
     ALTER TABLE app_dino_redeems ADD COLUMN IF NOT EXISTS asset VARCHAR(10) NOT NULL DEFAULT 'GRAM';
@@ -810,9 +819,11 @@ app.post('/api/dino/ad/complete', userOnly, async (req,res)=>{
 
 // Dino Rush multi-currency point redemptions (GRAM, BONK and BNB).
 const DINO_REDEEM_RATES = {
-  GRAM: { per15000: 0.000065, decimals: 6 },
-  BONK: { per15000: 30, decimals: 2 },
-  BNB: { per15000: 0.00000011, decimals: 8 }
+  PEPE: { per15000: 50, decimals: 0 },
+  BABYDOGE: { per15000: 200000, decimals: 0 },
+  GRAM: { per15000: 0.00020, decimals: 8 },
+  BONK: { per15000: 70, decimals: 0 },
+  BNB: { per15000: 0.0000003, decimals: 10 }
 };
 function dinoRedeemAmount(asset, points) {
   const rate = DINO_REDEEM_RATES[asset];
@@ -835,8 +846,10 @@ app.post('/api/dino/redeems', userOnly, async (req,res)=>{
   const points=Number(req.body.points);
   if(!DINO_REDEEM_RATES[asset]) return res.status(400).json({success:false,message:'Choose a valid redemption currency.'});
   if(!Number.isSafeInteger(points)||points<500000) return res.status(400).json({success:false,message:'Minimum withdrawal is 500,000 points.'});
-  if(destination.length<3||destination.length>160||(asset==='GRAM'&&destination.length<20))
-    return res.status(400).json({success:false,message:asset==='GRAM'?'Enter a valid TON network address.':'Enter a valid Binance ID.'});
+  if(destination.length<3||destination.length>160||(asset==='GRAM'&&destination.length<20)) {
+    const message=asset==='GRAM'?'Enter a valid TON network address.':asset==='BONK'?'Enter a valid Binance ID.':'Enter a valid BEP/20 address.';
+    return res.status(400).json({success:false,message});
+  }
   const amount=dinoRedeemAmount(asset,points);
   if(!Number.isFinite(amount)||amount<=0) return res.status(400).json({success:false,message:'Invalid redemption amount.'});
   const client=await pool.connect();
@@ -877,6 +890,95 @@ app.get('/api/dino/redeem-stats', async (_req,res)=>{
     res.status(500).json({success:false,message:'Could not load payout totals.'});
   }
 });
+// Admin statistics for the Dino app.
+app.get('/api/admin/dino/statistics', adminOnly, async (_req,res)=>{
+  try {
+    const q=await pool.query(`
+      SELECT
+        (SELECT COUNT(*) FROM app_users)::bigint AS "totalUsers",
+        (SELECT COALESCE(SUM(coins),0) FROM app_users)::bigint AS "totalPointsBalance",
+        (SELECT COUNT(*) FROM app_dino_ad_sessions)::bigint AS "totalLinkOpens",
+        (SELECT COUNT(*) FROM app_dino_games)::bigint AS "totalGamePlays"
+    `);
+    res.json({success:true,stats:q.rows[0]});
+  } catch(e) {
+    console.error('Admin Dino statistics',e);
+    res.status(500).json({success:false,message:'Could not load statistics.'});
+  }
+});
+
+// Inspect one user's earning activity by email before a reset.
+app.get('/api/admin/dino/user-activity', adminOnly, async (req,res)=>{
+  const email=String(req.query.email||'').trim().toLowerCase();
+  if(!email) return res.status(400).json({success:false,message:'Enter a user email.'});
+  try {
+    const u=await pool.query(`SELECT user_id AS "userId",name,email,coins,gems FROM app_users WHERE LOWER(email)=LOWER($1) LIMIT 1`,[email]);
+    if(!u.rowCount) return res.status(404).json({success:false,message:'User not found.'});
+    const user=u.rows[0];
+    const a=await pool.query(`
+      SELECT
+        (SELECT COUNT(*) FROM app_dino_ad_sessions WHERE user_id=$1)::bigint AS "linkOpens",
+        (SELECT COUNT(*) FROM app_dino_ad_sessions WHERE user_id=$1 AND completed_at IS NOT NULL)::bigint AS "adsWatched",
+        (SELECT COUNT(*) FROM app_dino_games WHERE user_id=$1)::bigint AS "gamePlays",
+        (SELECT COALESCE(SUM(points),0) FROM app_dino_games WHERE user_id=$1)::bigint AS "gamePoints"
+    `,[user.userId]);
+    res.json({success:true,user,activity:a.rows[0]});
+  } catch(e) {
+    console.error('Admin Dino user activity',e);
+    res.status(500).json({success:false,message:'Could not load user activity.'});
+  }
+});
+
+// Reset the user's balance and Dino earning counters without deleting the login identity.
+app.post('/api/admin/dino/reset-user', adminOnly, async (req,res)=>{
+  const email=String(req.body.email||'').trim().toLowerCase();
+  if(!email) return res.status(400).json({success:false,message:'Enter a user email.'});
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const u=await client.query(`SELECT user_id AS "userId",name,email FROM app_users WHERE LOWER(email)=LOWER($1) LIMIT 1 FOR UPDATE`,[email]);
+    if(!u.rowCount){await client.query('ROLLBACK');return res.status(404).json({success:false,message:'User not found.'});}
+    const userId=u.rows[0].userId;
+    await client.query('UPDATE app_users SET coins=0,gems=0,updated_at=NOW() WHERE user_id=$1',[userId]);
+    await client.query('DELETE FROM app_dino_ad_sessions WHERE user_id=$1',[userId]);
+    await client.query('DELETE FROM app_dino_games WHERE user_id=$1',[userId]);
+    await client.query('DELETE FROM app_ad_sessions WHERE user_id=$1',[userId]);
+    await client.query('DELETE FROM app_coin_ad_sessions WHERE user_id=$1',[userId]);
+    await client.query('DELETE FROM app_super_offers WHERE user_id=$1',[userId]);
+    await client.query('DELETE FROM app_game_progress WHERE user_id=$1',[userId]);
+    await client.query('COMMIT');
+    res.json({success:true,message:'Account earning data has been fully reset to 0.'});
+  } catch(e) {
+    await client.query('ROLLBACK');
+    console.error('Admin Dino reset user',e);
+    res.status(500).json({success:false,message:'Could not reset this account.'});
+  } finally { client.release(); }
+});
+
+// Admin manual point credit for TEST and WEEKLY_CONTEST.
+app.post('/api/admin/dino/grant-points', adminOnly, async (req,res)=>{
+  const email=String(req.body.email||'').trim().toLowerCase();
+  const points=Number(req.body.points);
+  const source=String(req.body.source||'').toUpperCase();
+  if(!email || !['TEST','WEEKLY_CONTEST'].includes(source) || !Number.isSafeInteger(points) || points<1 || points>9000000000000000)
+    return res.status(400).json({success:false,message:'Enter a valid email, source and positive point amount.'});
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const u=await client.query(`SELECT user_id AS "userId",email FROM app_users WHERE LOWER(email)=LOWER($1) LIMIT 1 FOR UPDATE`,[email]);
+    if(!u.rowCount){await client.query('ROLLBACK');return res.status(404).json({success:false,message:'User not found.'});}
+    const userId=u.rows[0].userId;
+    const b=await client.query('UPDATE app_users SET coins=coins+$2,updated_at=NOW() WHERE user_id=$1 RETURNING coins',[userId,points]);
+    await client.query('INSERT INTO app_admin_point_grants(user_id,email,points,source) VALUES($1,$2,$3,$4)',[userId,u.rows[0].email,points,source]);
+    await client.query('COMMIT');
+    res.json({success:true,message:(source==='TEST'?'Test points':'Weekly contest points')+' added successfully.',balance:Number(b.rows[0].coins)});
+  } catch(e) {
+    await client.query('ROLLBACK');
+    console.error('Admin Dino grant points',e);
+    res.status(500).json({success:false,message:'Could not add points.'});
+  } finally { client.release(); }
+});
+
 app.get('/api/admin/dino/redeems', adminOnly, async (_req,res)=>{
   try {
     const q=await pool.query(
