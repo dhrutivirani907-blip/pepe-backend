@@ -159,7 +159,37 @@ function openGame(){if(!currentUser)return openModal('authModal');$('homePage').
 function goHome(){stopLoop();$('gamePage').classList.remove('show');$('redeemPage').classList.remove('show');$('referPage').classList.remove('show');$('spinPage').classList.remove('show');$('homePage').classList.remove('hide');refreshUser().catch(()=>{})}
 function stopLoop(){if(raf)cancelAnimationFrame(raf);raf=0;if(adCheckTimer)clearInterval(adCheckTimer)}
 function resetGameView(){$('openAdBtn').disabled=false;gameState='ready';elapsed=0;points=0;lastSecond=0;speed=420;obstacles=[];jumpY=0;jumpV=0;gameFinished=false;nextObstacleAt=1;gameSessionId=null;adSessionId=null;$('runPoints').textContent='0';$('timeLeft').textContent='30s';$('gameHint').style.display='grid'}
-function drawScene(t){const w=canvas.width,h=canvas.height;const floor=530;ctx.clearRect(0,0,w,h);if(jungle.complete&&jungle.naturalWidth){ctx.drawImage(jungle,0,0,w,h)}else{const g=ctx.createLinearGradient(0,0,0,h);g.addColorStop(0,'#b7e97c');g.addColorStop(1,'#1d6a3c');ctx.fillStyle=g;ctx.fillRect(0,0,w,h)}ctx.fillStyle='#17472d';ctx.fillRect(0,floor,w,h-floor);ctx.fillStyle='#4c9c4c';ctx.fillRect(0,floor-8,w,10);for(let i=0;i<8;i++){const x=((i*155-(t*speed*.55)%155)+w)%w;ctx.fillStyle=i%2?'#23683c':'#1a5632';ctx.fillRect(x,floor-35,8,35);ctx.beginPath();ctx.arc(x+4,floor-36,19,0,Math.PI*2);ctx.fill()}obstacles.forEach(o=>{ctx.fillStyle='#70472b';ctx.fillRect(o.x+5,o.y+10,o.w-10,o.h-10);ctx.fillStyle='#98663b';ctx.beginPath();ctx.ellipse(o.x+o.w/2,o.y+10,o.w/2,12,0,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#c69a60';ctx.lineWidth=3;ctx.beginPath();ctx.ellipse(o.x+o.w/2,o.y+10,Math.max(5,o.w/2-5),7,0,0,Math.PI*2);ctx.stroke();});const dy=floor-dino.h-jumpY;ctx.save();ctx.font='112px \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Noto Color Emoji\", sans-serif';ctx.textBaseline='alphabetic';ctx.textAlign='center';ctx.fillText('ðŸ¦–',dino.x+dino.w/2,dy+98);ctx.restore();ctx.fillStyle='#caffd8';ctx.font='bold 17px Arial';ctx.fillText(gameState==='running'?'RUN!':'READY',22,35)}
+function drawDino(x,y,w,h,t){
+  const sx=w/104, sy=h/104;
+  ctx.save();ctx.translate(x,y);ctx.scale(sx,sy);
+  const bob=gameState==='running'?Math.sin(t*13)*1.8:0;ctx.translate(0,bob);
+  const green=ctx.createLinearGradient(12,20,88,100);green.addColorStop(0,'#b7f477');green.addColorStop(.48,'#59ca4b');green.addColorStop(1,'#23833d');
+  ctx.fillStyle=green;ctx.strokeStyle='#14552f';ctx.lineWidth=3;ctx.lineJoin='round';
+  // Long tail and rounded body.
+  ctx.beginPath();ctx.moveTo(39,58);ctx.quadraticCurveTo(20,54,3,39);ctx.lineTo(8,63);ctx.quadraticCurveTo(19,75,39,76);ctx.closePath();ctx.fill();ctx.stroke();
+  ctx.beginPath();ctx.ellipse(51,69,30,23,-.08,0,Math.PI*2);ctx.fill();ctx.stroke();
+  // Upright neck and large T-Rex head, looking RIGHT.
+  ctx.beginPath();ctx.moveTo(62,66);ctx.quadraticCurveTo(66,45,67,33);ctx.quadraticCurveTo(70,17,83,17);ctx.lineTo(98,23);ctx.quadraticCurveTo(105,27,101,39);ctx.lineTo(91,47);ctx.lineTo(78,46);ctx.lineTo(74,72);ctx.closePath();ctx.fill();ctx.stroke();
+  // Lower jaw and friendly toothy grin.
+  ctx.fillStyle='#d7f58a';ctx.beginPath();ctx.moveTo(79,43);ctx.quadraticCurveTo(91,48,103,39);ctx.quadraticCurveTo(102,54,88,57);ctx.lineTo(76,54);ctx.closePath();ctx.fill();ctx.stroke();
+  ctx.strokeStyle='#713c2b';ctx.lineWidth=2.4;ctx.beginPath();ctx.moveTo(82,49);ctx.quadraticCurveTo(92,52,101,44);ctx.stroke();
+  ctx.fillStyle='#fff4d5';ctx.beginPath();ctx.moveTo(91,49);ctx.lineTo(94,55);ctx.lineTo(97,48);ctx.fill();
+  // Small T-Rex arms.
+  ctx.strokeStyle='#14552f';ctx.lineWidth=5;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(72,65);ctx.lineTo(78,72);ctx.lineTo(84,69);ctx.moveTo(78,72);ctx.lineTo(83,77);ctx.stroke();
+  // Powerful legs and toes.
+  ctx.fillStyle='#49b947';ctx.strokeStyle='#14552f';ctx.lineWidth=3;
+  ctx.beginPath();ctx.moveTo(39,81);ctx.lineTo(58,81);ctx.lineTo(57,96);ctx.lineTo(65,100);ctx.lineTo(63,103);ctx.lineTo(43,103);ctx.lineTo(40,99);ctx.closePath();ctx.fill();ctx.stroke();
+  ctx.beginPath();ctx.moveTo(66,81);ctx.lineTo(82,78);ctx.lineTo(83,95);ctx.lineTo(91,99);ctx.lineTo(89,103);ctx.lineTo(68,103);ctx.lineTo(65,99);ctx.closePath();ctx.fill();ctx.stroke();
+  // Distinctive back spikes.
+  ctx.fillStyle='#2e963f';ctx.strokeStyle='#14552f';ctx.lineWidth=2;
+  [[39,49],[49,43],[59,40],[68,37]].forEach(([a,b],i)=>{ctx.beginPath();ctx.moveTo(a-5,b+9);ctx.lineTo(a,b-(i===0?8:10));ctx.lineTo(a+7,b+8);ctx.closePath();ctx.fill();ctx.stroke()});
+  // Bright eye and nostril.
+  ctx.fillStyle='#fff7d8';ctx.beginPath();ctx.arc(89,27,5.2,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#14552f';ctx.lineWidth=1.5;ctx.stroke();ctx.fillStyle='#182b20';ctx.beginPath();ctx.arc(91,27,2.3,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#14552f';ctx.beginPath();ctx.arc(100,33,1.8,0,Math.PI*2);ctx.fill();
+  ctx.globalAlpha=.16;ctx.fillStyle='#062b19';ctx.beginPath();ctx.ellipse(54,103,43,4,0,0,Math.PI*2);ctx.fill();
+  ctx.restore();
+}
+function drawScene(t){const w=canvas.width,h=canvas.height;const floor=530;ctx.clearRect(0,0,w,h);if(jungle.complete&&jungle.naturalWidth){ctx.drawImage(jungle,0,0,w,h)}else{const g=ctx.createLinearGradient(0,0,0,h);g.addColorStop(0,'#b7e97c');g.addColorStop(1,'#1d6a3c');ctx.fillStyle=g;ctx.fillRect(0,0,w,h)}ctx.fillStyle='#17472d';ctx.fillRect(0,floor,w,h-floor);ctx.fillStyle='#4c9c4c';ctx.fillRect(0,floor-8,w,10);for(let i=0;i<8;i++){const x=((i*155-(t*speed*.55)%155)+w)%w;ctx.fillStyle=i%2?'#23683c':'#1a5632';ctx.fillRect(x,floor-35,8,35);ctx.beginPath();ctx.arc(x+4,floor-36,19,0,Math.PI*2);ctx.fill()}obstacles.forEach(o=>{ctx.fillStyle='#70472b';ctx.fillRect(o.x+5,o.y+10,o.w-10,o.h-10);ctx.fillStyle='#98663b';ctx.beginPath();ctx.ellipse(o.x+o.w/2,o.y+10,o.w/2,12,0,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#c69a60';ctx.lineWidth=3;ctx.beginPath();ctx.ellipse(o.x+o.w/2,o.y+10,Math.max(5,o.w/2-5),7,0,0,Math.PI*2);ctx.stroke();});const dy=floor-dino.h-jumpY;drawDino(dino.x,dy,dino.w,dino.h,t);ctx.fillStyle='#caffd8';ctx.font='bold 17px Arial';ctx.fillText(gameState==='running'?'RUN!':'READY',22,35)}
 function jump(){if(gameState!=='running')return;if(jumpY<=0){jumpV=790}}
 async function startGame(){if(gameState!=='ready')return;try{const d=await api('/api/dino/game/start',{method:'POST',body:JSON.stringify({userId:currentUser.userId})});gameSessionId=d.gameSessionId;gameState='running';elapsed=0;points=0;lastSecond=0;speed=420;obstacles=[];$('gameHint').style.display='none';lastFrame=performance.now();raf=requestAnimationFrame(loop)}catch(e){showToast(e.message)}}
 function loop(now){if(gameState!=='running')return;const dt=Math.min(.04,(now-lastFrame)/1000);lastFrame=now;elapsed+=dt;speed=420+elapsed*17;if(Math.floor(elapsed)!==lastSecond){lastSecond=Math.floor(elapsed);points=Math.min(15000,lastSecond*500);$('runPoints').textContent=points.toLocaleString('en-IN')}$('timeLeft').textContent=Math.max(0,30-Math.floor(elapsed))+'s';if(elapsed>=nextObstacleAt){obstacles.push({x:canvas.width+20,y:480,w:30+Math.random()*12,h:40+Math.random()*16});nextObstacleAt+=1;}obstacles.forEach(o=>o.x-=speed*dt);obstacles=obstacles.filter(o=>o.x+o.w>0);jumpV-=1900*dt;jumpY=Math.max(0,jumpY+jumpV*dt);if(jumpY===0)jumpV=0;const dy=530-dino.h-jumpY;for(const o of obstacles){if(dino.x+dino.w-8>o.x+5&&dino.x+8<o.x+o.w-4&&dy+dino.h-10>o.y+8){finishGame(false);return}}drawScene(elapsed);if(elapsed>=30){finishGame(true);return}raf=requestAnimationFrame(loop)}
