@@ -314,3 +314,50 @@ window.addEventListener('keydown',e=>{if(e.code==='Space'||e.code==='ArrowUp'){e
 window.addEventListener('resize',()=>{if(gameState!=='running')drawScene(elapsed)});
 if(location.pathname.replace(/\/$/,'')==='/admin'||new URLSearchParams(location.search).get('admin')==='true'){showAdminPage();}else{boot()}
 </script></body></html>
+
+<style>
+/* Final home-screen sizing: equal feature cards and compact single-screen layout */
+.home-page{padding:10px 12px 82px}
+.home-page .top{margin:0 2px 9px;min-height:42px}
+.home-page .profile-open{padding:5px 10px 5px 5px;gap:8px}
+.home-page .avatar{width:32px;height:32px;border-radius:10px}
+.home-page .balance{padding:13px 16px;border-radius:20px}
+.home-page .balance-row{margin-top:5px}
+.home-page .balance-row strong{font-size:29px}
+.home-page .balance-foot{margin-top:4px;font-size:9px}
+.home-page .balance .btn{margin-top:9px!important;padding:10px;border-radius:11px;font-size:12px}
+.home-page .poster-card{max-width:100%;margin:10px auto 0;padding:7px;border-radius:18px}
+.home-page .poster{aspect-ratio:16/7.3;border-radius:13px}
+.home-page .poster-card .play{margin-top:7px;padding:10px;border-radius:11px;font-size:13px}
+.home-page .tagline{margin:6px 0 0;font-size:8px}
+.home-page .feature-card,.home-page .scratch-launch{height:78px;min-height:78px;margin-top:9px;padding:9px 12px;gap:12px;border-radius:17px;box-sizing:border-box}
+.home-page .feature-card>div:first-child,.home-page .scratch-launch .scratch-icon{width:58px!important;height:58px!important;flex:0 0 58px!important;font-size:27px!important}
+.home-page .feature-card b,.home-page .scratch-launch b{font-size:14px}
+.home-page .feature-card small,.home-page .scratch-launch small{font-size:9px;margin-top:3px}
+@media(max-width:520px){
+ .home-page{padding:8px 11px 78px}
+ .home-page .top{margin-bottom:7px}
+ .home-page .balance{padding:11px 14px}
+ .home-page .balance-row strong{font-size:27px}
+ .home-page .poster-card{margin-top:8px}
+ .home-page .poster{aspect-ratio:16/6.8}
+ .home-page .feature-card,.home-page .scratch-launch{height:72px;min-height:72px;margin-top:8px;padding:7px 10px;gap:10px}
+ .home-page .feature-card>div:first-child,.home-page .scratch-launch .scratch-icon{width:54px!important;height:54px!important;flex-basis:54px!important;font-size:25px!important}
+}
+@media(max-height:760px) and (max-width:600px){
+ .home-page{padding-top:5px;padding-bottom:74px}
+ .home-page .top{min-height:36px;margin-bottom:5px}
+ .home-page .avatar{width:29px;height:29px}
+ .home-page .balance{padding:9px 13px}
+ .home-page .balance-row{margin-top:3px}
+ .home-page .balance-row strong{font-size:24px}
+ .home-page .balance-foot{display:none}
+ .home-page .balance .btn{margin-top:6px!important;padding:8px}
+ .home-page .poster-card{margin-top:6px;padding:5px}
+ .home-page .poster{aspect-ratio:16/5.9}
+ .home-page .poster-card .play{margin-top:5px;padding:8px}
+ .home-page .tagline{margin-top:4px}
+ .home-page .feature-card,.home-page .scratch-launch{height:64px;min-height:64px;margin-top:6px;padding:6px 9px}
+ .home-page .feature-card>div:first-child,.home-page .scratch-launch .scratch-icon{width:48px!important;height:48px!important;flex-basis:48px!important;font-size:22px!important}
+}
+</style>
