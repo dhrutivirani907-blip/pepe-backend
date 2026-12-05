@@ -170,6 +170,7 @@ async function initDb() {
       started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       completed_at TIMESTAMPTZ
     );
+    ALTER TABLE app_dino_ad_sessions ADD COLUMN IF NOT EXISTS failed_at TIMESTAMPTZ;
     CREATE INDEX IF NOT EXISTS app_dino_ad_user_idx ON app_dino_ad_sessions(user_id, started_at DESC);
     CREATE TABLE IF NOT EXISTS app_dino_spin_sessions (
       id UUID PRIMARY KEY,
@@ -812,11 +813,11 @@ app.post('/api/dino/ad/complete', userOnly, async (req,res)=>{
   const client=await pool.connect();
   try {
     await client.query('BEGIN');
-    const a=await client.query('SELECT id,points,started_at,completed_at FROM app_dino_ad_sessions WHERE id=$1 AND user_id=$2 FOR UPDATE',[id,req.userId]);
+    const a=await client.query('SELECT id,points,started_at,completed_at,failed_at, (EXTRACT(EPOCH FROM (NOW()-started_at))*1000)::bigint AS elapsed_ms FROM app_dino_ad_sessions WHERE id=$1 AND user_id=$2 FOR UPDATE',[id,req.userId]);
     if(!a.rowCount){await client.query('ROLLBACK');return res.status(404).json({success:false,message:'Reward visit not found. Please try again.'});}
-    if(a.rows[0].completed_at){await client.query('ROLLBACK');return res.status(409).json({success:false,message:'This game reward has already been claimed.'});}
-    const remaining=8000-(Date.now()-new Date(a.rows[0].started_at).getTime());
-    if(remaining>0){await client.query('ROLLBACK');return res.status(400).json({success:false,message:'You must stay on the opened link for at least 8 seconds.',remainingMs:remaining});}
+    if(a.rows[0].completed_at || a.rows[0].failed_at){await client.query('ROLLBACK');return res.status(409).json({success:false,message:'This game reward is no longer available.'});}
+    const remaining=15000-Number(a.rows[0].elapsed_ms);
+    if(remaining>0){await client.query('ROLLBACK');return res.status(400).json({success:false,message:'You must stay on the opened link for at least 15 seconds.',remainingMs:remaining});}
     await client.query('UPDATE app_dino_ad_sessions SET completed_at=NOW() WHERE id=$1',[id]);
     await client.query('UPDATE app_dino_games SET claimed_at=NOW() WHERE id=(SELECT game_id FROM app_dino_ad_sessions WHERE id=$1)',[id]);
     const u=await client.query('UPDATE app_users SET coins=coins+$2,updated_at=NOW() WHERE user_id=$1 RETURNING coins,gems',[req.userId,a.rows[0].points]);
@@ -825,7 +826,24 @@ app.post('/api/dino/ad/complete', userOnly, async (req,res)=>{
   } catch(e) { await client.query('ROLLBACK'); console.error('dino ad complete',e); res.status(500).json({success:false,message:'Could not verify your reward. Please try again.'}); }
   finally { client.release(); }
 });
-
+app.post('/api/dino/ad/cancel', userOnly, async (req,res)=>{
+  const id=String(req.body.adSessionId||'');
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const q=await client.query(
+      `SELECT id,completed_at,failed_at,(EXTRACT(EPOCH FROM (NOW()-started_at))*1000)::bigint AS elapsed_ms
+       FROM app_dino_ad_sessions WHERE id=$1 AND user_id=$2 FOR UPDATE`,[id,req.userId]
+    );
+    if(!q.rowCount){await client.query('ROLLBACK');return res.status(404).json({success:false,message:'Reward visit not found.'});}
+    const row=q.rows[0];
+    if(row.completed_at || row.failed_at){await client.query('ROLLBACK');return res.status(409).json({success:false,message:'This game reward is no longer available.'});}
+    await client.query('UPDATE app_dino_ad_sessions SET failed_at=NOW() WHERE id=$1',[id]);
+    await client.query('COMMIT');
+    res.json({success:true,canComplete:false});
+  } catch(e) { await client.query('ROLLBACK'); console.error('dino ad cancel',e); res.status(500).json({success:false,message:'Could not cancel early reward visit.'}); }
+  finally { client.release(); }
+});
 
 
 // Spin wheel and referral APIs. Rewards are selected and credited only by the server.
@@ -884,13 +902,13 @@ app.post('/api/dino/spin/ad/complete', userOnly, async (req,res)=>{
   try {
     await client.query('BEGIN');
     const s=await client.query(
-      `SELECT id,points,ad_started_at,completed_at,failed_at FROM app_dino_spin_sessions
+      `SELECT id,points,ad_started_at,completed_at,failed_at, (EXTRACT(EPOCH FROM (NOW()-ad_started_at))*1000)::bigint AS elapsed_ms FROM app_dino_spin_sessions
        WHERE id=$1 AND user_id=$2 FOR UPDATE`,[id,req.userId]
     );
     if(!s.rowCount || !s.rows[0].ad_started_at){await client.query('ROLLBACK');return res.status(404).json({success:false,message:'Spin reward session not found.'});}
     const row=s.rows[0];
     if(row.completed_at || row.failed_at){await client.query('ROLLBACK');return res.status(409).json({success:false,message:'This spin reward is no longer available.'});}
-    const remaining=15000-(Date.now()-new Date(row.ad_started_at).getTime());
+    const remaining=15000-Number(row.elapsed_ms);
     if(remaining>0){await client.query('ROLLBACK');return res.status(400).json({success:false,message:'Watch the ad for at least 15 seconds.',remainingMs:remaining});}
     await client.query('UPDATE app_dino_spin_sessions SET completed_at=NOW() WHERE id=$1',[id]);
     const u=await client.query('UPDATE app_users SET coins=coins+$2,updated_at=NOW() WHERE user_id=$1 RETURNING coins',[req.userId,row.points]);
@@ -901,13 +919,21 @@ app.post('/api/dino/spin/ad/complete', userOnly, async (req,res)=>{
 });
 app.post('/api/dino/spin/ad/cancel', userOnly, async (req,res)=>{
   const id=String(req.body.adSessionId||'');
+  const client=await pool.connect();
   try {
-    await pool.query(
-      `UPDATE app_dino_spin_sessions SET failed_at=NOW()
-       WHERE id=$1 AND user_id=$2 AND completed_at IS NULL AND failed_at IS NULL`,[id,req.userId]
+    await client.query('BEGIN');
+    const q=await client.query(
+      `SELECT id,ad_started_at,completed_at,failed_at,(EXTRACT(EPOCH FROM (NOW()-ad_started_at))*1000)::bigint AS elapsed_ms
+       FROM app_dino_spin_sessions WHERE id=$1 AND user_id=$2 FOR UPDATE`,[id,req.userId]
     );
-    res.json({success:true});
-  } catch(e) { console.error('spin ad cancel',e); res.status(500).json({success:false,message:'Could not close spin verification.'}); }
+    if(!q.rowCount){await client.query('ROLLBACK');return res.status(404).json({success:false,message:'Spin reward session not found.'});}
+    const row=q.rows[0];
+    if(row.completed_at || row.failed_at){await client.query('ROLLBACK');return res.status(409).json({success:false,message:'This spin reward is no longer available.'});}
+    await client.query('UPDATE app_dino_spin_sessions SET failed_at=NOW() WHERE id=$1',[id]);
+    await client.query('COMMIT');
+    res.json({success:true,canComplete:false});
+  } catch(e) { await client.query('ROLLBACK'); console.error('spin ad cancel',e); res.status(500).json({success:false,message:'Could not close spin verification.'}); }
+  finally { client.release(); }
 });
 
 // Dino Rush multi-currency point redemptions (GRAM, BONK and BNB).
