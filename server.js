@@ -182,6 +182,16 @@ async function initDb() {
       failed_at TIMESTAMPTZ
     );
     CREATE INDEX IF NOT EXISTS app_dino_spin_user_idx ON app_dino_spin_sessions(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS app_dino_scratch_sessions (
+      id UUID PRIMARY KEY,
+      user_id VARCHAR(180) NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
+      points BIGINT NOT NULL CHECK (points BETWEEN 13000 AND 16000),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      ad_started_at TIMESTAMPTZ,
+      completed_at TIMESTAMPTZ,
+      failed_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS app_dino_scratch_user_idx ON app_dino_scratch_sessions(user_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS app_dino_redeems (
       id BIGSERIAL PRIMARY KEY,
       user_id VARCHAR(180) NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
@@ -845,6 +855,65 @@ app.post('/api/dino/ad/cancel', userOnly, async (req,res)=>{
   finally { client.release(); }
 });
 
+
+
+// Premium scratch cards: each reward is generated and credited server-side.
+app.post('/api/dino/scratch/start', userOnly, async (req,res)=>{
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT user_id FROM app_users WHERE user_id=$1 FOR UPDATE',[req.userId]);
+    const last=await client.query(
+      `SELECT GREATEST(COALESCE(completed_at,'epoch'::timestamptz),COALESCE(failed_at,'epoch'::timestamptz)) AS finished_at FROM app_dino_scratch_sessions WHERE user_id=$1 AND (completed_at IS NOT NULL OR failed_at IS NOT NULL) ORDER BY finished_at DESC LIMIT 1`,[req.userId]
+    );
+    if(last.rowCount){
+      const remaining=30000-(Date.now()-new Date(last.rows[0].finished_at).getTime());
+      if(remaining>0){await client.query('ROLLBACK');return res.status(429).json({success:false,message:'Please wait before your next scratch card.',remainingMs:remaining});}
+    }
+    const points=13000+crypto.randomInt(0,3001);
+    const id=crypto.randomUUID();
+    await client.query(`INSERT INTO app_dino_scratch_sessions(id,user_id,points) VALUES($1,$2,$3)`,[id,req.userId,points]);
+    await client.query('COMMIT');
+    res.json({success:true,scratchSessionId:id,points,cooldownMs:30000});
+  } catch(e){await client.query('ROLLBACK');console.error('scratch start',e);res.status(500).json({success:false,message:'Could not create your scratch card.'});}
+  finally{client.release();}
+});
+app.post('/api/dino/scratch/ad/start', userOnly, async (req,res)=>{
+  const id=String(req.body.scratchSessionId||'');
+  try{
+    const q=await pool.query(
+      `UPDATE app_dino_scratch_sessions SET ad_started_at=NOW() WHERE id=$1 AND user_id=$2 AND ad_started_at IS NULL AND completed_at IS NULL AND failed_at IS NULL RETURNING id,points,ad_started_at AS "startedAt"`,[id,req.userId]
+    );
+    if(!q.rowCount)return res.status(409).json({success:false,message:'This scratch reward link has already been opened or is invalid.'});
+    res.json({success:true,adSessionId:q.rows[0].id,points:Number(q.rows[0].points),startedAt:q.rows[0].startedAt});
+  }catch(e){console.error('scratch ad start',e);res.status(500).json({success:false,message:'Could not start ad verification.'});}
+});
+app.post('/api/dino/scratch/ad/complete', userOnly, async (req,res)=>{
+  const id=String(req.body.adSessionId||'');const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const q=await client.query(
+      `SELECT id,points,ad_started_at,completed_at,failed_at,(EXTRACT(EPOCH FROM (NOW()-ad_started_at))*1000)::bigint AS elapsed_ms FROM app_dino_scratch_sessions WHERE id=$1 AND user_id=$2 FOR UPDATE`,[id,req.userId]
+    );
+    if(!q.rowCount||!q.rows[0].ad_started_at){await client.query('ROLLBACK');return res.status(404).json({success:false,message:'Scratch reward session not found.'});}
+    const row=q.rows[0];
+    if(row.completed_at||row.failed_at){await client.query('ROLLBACK');return res.status(409).json({success:false,message:'This scratch reward is no longer available.'});}
+    const elapsed=Number(row.elapsed_ms);if(elapsed<15000){await client.query('ROLLBACK');return res.status(429).json({success:false,message:'Watch the ad for at least 15 seconds.',remainingMs:15000-elapsed});}
+    await client.query('UPDATE app_dino_scratch_sessions SET completed_at=NOW() WHERE id=$1',[id]);
+    const u=await client.query('UPDATE app_users SET coins=coins+$2,updated_at=NOW() WHERE user_id=$1 RETURNING coins',[req.userId,row.points]);
+    await client.query('COMMIT');
+    res.json({success:true,pointsAdded:Number(row.points),coins:Number(u.rows[0].coins)});
+  }catch(e){await client.query('ROLLBACK');console.error('scratch ad complete',e);res.status(500).json({success:false,message:'Could not verify your scratch reward.'});}
+  finally{client.release();}
+});
+app.post('/api/dino/scratch/ad/cancel', userOnly, async (req,res)=>{
+  const id=String(req.body.adSessionId||'');
+  try{
+    const q=await pool.query(`UPDATE app_dino_scratch_sessions SET failed_at=NOW() WHERE id=$1 AND user_id=$2 AND ad_started_at IS NOT NULL AND completed_at IS NULL AND failed_at IS NULL RETURNING id`,[id,req.userId]);
+    if(!q.rowCount)return res.status(404).json({success:false,message:'Scratch reward session not found.'});
+    res.json({success:true,canComplete:false});
+  }catch(e){console.error('scratch ad cancel',e);res.status(500).json({success:false,message:'Could not cancel early scratch reward.'});}
+});
 
 // Spin wheel and referral APIs. Rewards are selected and credited only by the server.
 const DINO_SPIN_PRIZES = [10000, 1250, 14000, 16000];
