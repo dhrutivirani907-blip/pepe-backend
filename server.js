@@ -24,8 +24,8 @@ app.use(cors({
 app.use(express.json({ limit: '1mb' }));
 
 const COIN_RATES = { 10: 1500, 20: 3000, 50: 7500, 100: 15000 };
-const REFERRAL_LINK_REWARD = 100;
-const REFERRAL_CODE_REWARD = 300;
+const REFERRAL_LINK_REWARD = 200000;
+const REFERRAL_CODE_REWARD = 200000;
 const WELCOME_BONUS = 100;
 const SUPER_OFFER_GEM_COST = 25;
 
@@ -171,6 +171,16 @@ async function initDb() {
       completed_at TIMESTAMPTZ
     );
     CREATE INDEX IF NOT EXISTS app_dino_ad_user_idx ON app_dino_ad_sessions(user_id, started_at DESC);
+    CREATE TABLE IF NOT EXISTS app_dino_spin_sessions (
+      id UUID PRIMARY KEY,
+      user_id VARCHAR(180) NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
+      points BIGINT NOT NULL CHECK (points IN (10000,1250,14000,16000)),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      ad_started_at TIMESTAMPTZ,
+      completed_at TIMESTAMPTZ,
+      failed_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS app_dino_spin_user_idx ON app_dino_spin_sessions(user_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS app_dino_redeems (
       id BIGSERIAL PRIMARY KEY,
       user_id VARCHAR(180) NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
@@ -816,6 +826,89 @@ app.post('/api/dino/ad/complete', userOnly, async (req,res)=>{
   finally { client.release(); }
 });
 
+
+
+// Spin wheel and referral APIs. Rewards are selected and credited only by the server.
+const DINO_SPIN_PRIZES = [10000, 1250, 14000, 16000];
+app.get('/api/dino/referrals', userOnly, async (req,res)=>{
+  try {
+    const q=await pool.query(
+      `SELECT u.referral_code AS "referralCode",
+        COUNT(r.id)::int AS "totalReferrals",
+        COALESCE(SUM(r.reward),0)::bigint AS "totalRewards"
+       FROM app_users u LEFT JOIN app_referrals r ON r.referrer_id=u.user_id
+       WHERE u.user_id=$1 GROUP BY u.user_id`, [req.userId]
+    );
+    if(!q.rowCount) return res.status(404).json({success:false,message:'Account not found.'});
+    res.json({success:true,...q.rows[0],rewardPerReferral:200000});
+  } catch(e) { console.error('referral summary',e); res.status(500).json({success:false,message:'Could not load referral details.'}); }
+});
+app.post('/api/dino/spin/start', userOnly, async (req,res)=>{
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT user_id FROM app_users WHERE user_id=$1 FOR UPDATE',[req.userId]);
+    const last=await client.query(
+      `SELECT created_at FROM app_dino_spin_sessions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 1`,[req.userId]
+    );
+    if(last.rowCount) {
+      const remaining=30000-(Date.now()-new Date(last.rows[0].created_at).getTime());
+      if(remaining>0){await client.query('ROLLBACK');return res.status(429).json({success:false,message:'Please wait before spinning again.',remainingMs:remaining});}
+    }
+    const prize=DINO_SPIN_PRIZES[crypto.randomInt(0,DINO_SPIN_PRIZES.length)];
+    const id=crypto.randomUUID();
+    const q=await client.query(
+      `INSERT INTO app_dino_spin_sessions(id,user_id,points) VALUES($1,$2,$3)
+       RETURNING id,points,created_at AS "createdAt"`,[id,req.userId,prize]
+    );
+    await client.query('COMMIT');
+    res.json({success:true,spinSessionId:q.rows[0].id,points:Number(q.rows[0].points),createdAt:q.rows[0].createdAt,cooldownMs:30000});
+  } catch(e) { await client.query('ROLLBACK'); console.error('spin start',e); res.status(500).json({success:false,message:'Could not spin the wheel.'}); }
+  finally { client.release(); }
+});
+app.post('/api/dino/spin/ad/start', userOnly, async (req,res)=>{
+  const id=String(req.body.spinSessionId||'');
+  try {
+    const q=await pool.query(
+      `UPDATE app_dino_spin_sessions SET ad_started_at=NOW()
+       WHERE id=$1 AND user_id=$2 AND ad_started_at IS NULL AND completed_at IS NULL AND failed_at IS NULL
+       RETURNING id,points,ad_started_at AS "startedAt"`,[id,req.userId]
+    );
+    if(!q.rowCount) return res.status(409).json({success:false,message:'This spin reward link has already been opened or is invalid.'});
+    res.json({success:true,adSessionId:q.rows[0].id,points:Number(q.rows[0].points),startedAt:q.rows[0].startedAt});
+  } catch(e) { console.error('spin ad start',e); res.status(500).json({success:false,message:'Could not start ad verification.'}); }
+});
+app.post('/api/dino/spin/ad/complete', userOnly, async (req,res)=>{
+  const id=String(req.body.adSessionId||'');
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const s=await client.query(
+      `SELECT id,points,ad_started_at,completed_at,failed_at FROM app_dino_spin_sessions
+       WHERE id=$1 AND user_id=$2 FOR UPDATE`,[id,req.userId]
+    );
+    if(!s.rowCount || !s.rows[0].ad_started_at){await client.query('ROLLBACK');return res.status(404).json({success:false,message:'Spin reward session not found.'});}
+    const row=s.rows[0];
+    if(row.completed_at || row.failed_at){await client.query('ROLLBACK');return res.status(409).json({success:false,message:'This spin reward is no longer available.'});}
+    const remaining=15000-(Date.now()-new Date(row.ad_started_at).getTime());
+    if(remaining>0){await client.query('ROLLBACK');return res.status(400).json({success:false,message:'Watch the ad for at least 15 seconds.',remainingMs:remaining});}
+    await client.query('UPDATE app_dino_spin_sessions SET completed_at=NOW() WHERE id=$1',[id]);
+    const u=await client.query('UPDATE app_users SET coins=coins+$2,updated_at=NOW() WHERE user_id=$1 RETURNING coins',[req.userId,row.points]);
+    await client.query('COMMIT');
+    res.json({success:true,pointsAdded:Number(row.points),coins:u.rows[0].coins});
+  } catch(e) { await client.query('ROLLBACK'); console.error('spin ad complete',e); res.status(500).json({success:false,message:'Could not verify your spin reward.'}); }
+  finally { client.release(); }
+});
+app.post('/api/dino/spin/ad/cancel', userOnly, async (req,res)=>{
+  const id=String(req.body.adSessionId||'');
+  try {
+    await pool.query(
+      `UPDATE app_dino_spin_sessions SET failed_at=NOW()
+       WHERE id=$1 AND user_id=$2 AND completed_at IS NULL AND failed_at IS NULL`,[id,req.userId]
+    );
+    res.json({success:true});
+  } catch(e) { console.error('spin ad cancel',e); res.status(500).json({success:false,message:'Could not close spin verification.'}); }
+});
 
 // Dino Rush multi-currency point redemptions (GRAM, BONK and BNB).
 const DINO_REDEEM_RATES = {
